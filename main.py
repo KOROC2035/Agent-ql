@@ -1,8 +1,8 @@
 import os
 import uuid
-import smtplib
+import json
+import urllib.request
 from typing import Optional, Dict, Any
-from email.message import EmailMessage
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -61,15 +61,13 @@ def create_session():
     return {"session_id": session_id}
 
 def send_lead_alert(lead_data: dict, is_qualified: bool = True):
-    smtp_email = os.getenv("SMTP_EMAIL")
-    smtp_password = os.getenv("SMTP_PASSWORD")
-    smtp_to = os.getenv("SMTP_TO", smtp_email)
+    resend_api_key = os.getenv("RESEND_API_KEY")
+    alert_to = os.getenv("SMTP_TO", "agenceupsell@gmail.com")
 
-    if not smtp_email or not smtp_password:
-        print("ℹ️ SMTP non configuré, alerte ignorée.")
+    if not resend_api_key:
+        print("ℹ️ RESEND_API_KEY non configurée, alerte ignorée.")
         return
 
-    msg = EmailMessage()
     if is_qualified:
         sujet = "🚀 ALERTE : Nouveau Lead Chaud"
         titre = "🚀 NOUVEAU LEAD QUALIFIÉ !"
@@ -79,8 +77,7 @@ def send_lead_alert(lead_data: dict, is_qualified: bool = True):
         titre = "❄️ NOUVEAU CONTACT NEWSLETTER"
         action = "Pense à l'intégrer dans ta séquence d'e-mails."
 
-    msg.set_content(f"""
-{titre}
+    texte = f"""{titre}
 
 Profil du prospect :
 - Douleur / Besoin : {lead_data.get('douleur_identifiee', 'Non précisé')}
@@ -89,19 +86,31 @@ Profil du prospect :
 - Urgence : {lead_data.get('urgence_projet', 'Non précisé')}
 - Notes : {lead_data.get('notes_libres', 'Aucune')}
 
-{action}
-    """)
-    msg["Subject"] = sujet
-    msg["From"] = smtp_email
-    msg["To"] = smtp_to
+{action}"""
+
+    payload = json.dumps({
+        "from": "UpSell Bot <onboarding@resend.dev>",
+        "to": [alert_to],
+        "subject": sujet,
+        "text": texte,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {resend_api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "UpSell-BANT-Agent/2.0",
+        },
+        method="POST",
+    )
 
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-            server.login(smtp_email, smtp_password)
-            server.send_message(msg)
-        print(f"✅ Email {'Chaud' if is_qualified else 'Froid'} envoyé.")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            print(f"✅ Email {'Chaud' if is_qualified else 'Froid'} envoyé (HTTP {resp.status}).")
     except Exception as e:
-        print(f"❌ Erreur SMTP : {e}")
+        print(f"❌ Erreur Resend : {e}")
 
 @app.post("/chat", response_model=ChatResponse)
 @limiter.limit("20/minute")
